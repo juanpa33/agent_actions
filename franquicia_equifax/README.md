@@ -81,6 +81,7 @@ El botón **Pesos de hoy** ajusta todos los montos por inflación (IPC INDEC).
 - `config/tablero.json` (copiar de `tablero.ejemplo.json`): comerciales a excluir de la pestaña Prospección.
 - `prospeccion.py`: calcula el embudo, los patrones y los textos de la pestaña Prospección.
 - `plantilla.html`: el diseño y los gráficos (SVG + JavaScript, sin librerías). Con `?pdf` en la URL se abre en modo impresión.
+- `informe_simple.py`: resumen financiero del año en 4 páginas (totales, ingresos vs. salidas por mes, transferencias a cada socio y detalle de salidas, con las que más suben en rojo). `python informe_simple.py 2026`.
 - `exportar_pdf.py`: imprime el tablero a PDF A4 con Chromium sin ventana.
 - `informe_mensual.py`: todo el proceso del mes (Excel → tablero → PDF → mail).
 - `config/informe.ejemplo.json`: modelo de configuración de rutas y envío.
