@@ -42,13 +42,16 @@ HOJAS = {
     "Julio (junio26)": ("2026-07", "2026-06", ""),
     "Agosto (julio - entró en sept)": ("2026-08", "2026-07", "Las ventas de julio entraron en septiembre."),
     "Septiembre (agosto + sobrantes ": ("2026-09", "2026-08", "Primer mes con variable comercial y nuevos porcentajes de reparto."),
+    "Octubre (septiembre26)": ("2026-10", "2026-09", ""),
+    "Noviembre (octubre 26)": ("2026-11", "2026-10", "Incluye regalos de fin de año y evento (3 M, se reintegran después) y honorarios extraordinarios."),
 }
 
 # Rubros: el orden importa (el primer patrón que coincide gana).
 RUBROS = [
     ("Fee Equifax", r"fee virtus"),
     ("Bancos e imp. al cheque", r"cr[eé]d.*d[eé]b|sicreb|mantenimiento banco"),
-    ("Equipo comercial", r"comercial|rocio|martina|lucila|sindicato|gustavo reyes|vep atrasado|variable ro"),
+    ("Promoción y merchandising", r"evento|regalos"),
+    ("Equipo comercial", r"\bsac\b|aguinaldo|comercial|rocio|martina|lucila|sindicato|gustavo reyes|vep atrasado|variable ro"),
     ("Impuestos", r"iva|ganancia|ganacia|vep|iibb|impuesto|sellos"),
     ("Call center", r"call center|llamadas"),
     ("Contadora", r"contadora"),
@@ -114,6 +117,8 @@ def parse_hoja(ws) -> dict:
             factura = v
         if v is not None and disponible and abs(v - disponible) < 1:
             inicio = r  # la fila "total disponible" es la última que coincide
+        elif v is not None and pagado is not None and saldo and abs(v - pagado - saldo) < 1:
+            inicio = r  # desde nov-26 el total (pagado + saldo) no coincide con A5
     if pagado is None:
         pagado, saldo = disponible, 0.0
 
@@ -142,9 +147,13 @@ def parse_hoja(ws) -> dict:
         if lab and v:
             gastos.append({"concepto": lab, "rubro": rubro(lab), "monto": v})
 
-    # Variable comercial (desde ago-2026): C13 = "Variable Ro", D13 = monto.
-    if "variable" in str(get(13, 3) or "").lower() and num(get(13, 4)):
-        gastos.append({"concepto": "Variable comercial (Rocío)", "rubro": "Equipo comercial", "monto": num(get(13, 4))})
+    # Variable comercial (desde ago-2026): en la fila 13 hay un texto "Variable Ro" y el monto al lado
+    # (la columna cambió de una hoja a otra).
+    fila13 = [get(13, c) for c in range(3, 7)]
+    if any("variable" in str(x or "").lower() for x in fila13):
+        monto = next((num(x) for x in fila13 if num(x)), None)
+        if monto:
+            gastos.append({"concepto": "Variable comercial (Rocío)", "rubro": "Equipo comercial", "monto": monto})
 
     suma = sum(g["monto"] for g in gastos if g["concepto"] != "Variable comercial (Rocío)")
     if total_reportado and abs(total_reportado - suma) > 1:
@@ -300,7 +309,7 @@ def main(xlsx: str, salida: str) -> None:
     Path(salida).write_text(json.dumps({
         "fuente": Path(xlsx).name,
         "socios": SOCIOS,
-        "rubros": [r for r, _ in RUBROS] + [OTROS],
+        "rubros": list(dict.fromkeys([r for r, _ in RUBROS] + [OTROS])),
         "meses": serie,
         "control_pagado_a_socios": pagado_a_socios(wb["Pagado a socios"]),
     }, ensure_ascii=False, indent=1))

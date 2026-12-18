@@ -136,12 +136,22 @@ def textos(a: dict) -> dict:
         f"se llama a bases tibias (clientes, referidos o contactos previos) o “respondió” incluye cualquier contacto, aunque no sea con quien decide. "
         f"Conviene separar <i>atendió</i> de <i>habló con quien decide</i>."))
     topes = ", ".join(f"{c} en {pc[c]['tope_10']} de {pc[c]['dias']:.0f} días" for c in a["comerciales"] if pc[c]["tope_10"])
-    if topes:
+    pasados = [d for d in a["dias"] if d["respondieron"] > 10]
+    if topes and not pasados:
         patrones.append((
             "El día termina al llegar a 10 conversaciones.",
             f"Ningún día supera 10 respuestas, y muchos terminan justo en 10 ({topes}). Parece que la meta real es "
             f"<b>10 conversaciones por día</b>, no una cantidad de llamadas. Es una buena meta, pero explica por qué los días con más llamadas "
             f"son los días en que costó más que atiendan."))
+    elif topes:
+        desde = min(d["fecha"] for d in pasados)
+        antes = [d for d in a["dias"] if d["fecha"] < desde]
+        patrones.append((
+            "El tope de 10 conversaciones por día se rompió.",
+            f"Hasta el {antes[-1]['etiqueta'] if antes else ''} ningún día superaba 10 respuestas y muchos terminaban justo en 10 ({topes}): "
+            f"la meta real era <b>10 conversaciones por día</b>. Desde entonces hubo {len(pasados)} días con más de 10 "
+            f"(hasta {max(d['respondieron'] for d in pasados):.0f}), con {sum(d['llamadas'] for d in pasados) / len(pasados):.0f} llamadas por día "
+            f"contra {sum(d['llamadas'] for d in antes) / max(1, len(antes)):.0f} antes. Más volumen, mismo foco: buena señal."))
     cv = pc[principal]["corr_volumen_respuesta"]
     if cv is not None and cv < -0.3:
         patrones.append((
@@ -178,9 +188,10 @@ def textos(a: dict) -> dict:
         f"{mejor_dow['dia'].lower()} va de {pct(lo)} a {pct(hi)}, así que se superpone con el resto. Los estudios grandes marcan martes a jueves "
         f"como los mejores días y lunes y viernes como los peores. Para confirmarlo acá hacen falta 2 o 3 meses más de registro."))
     patrones.append((
-        "No hay datos de horario.",
-        "El Excel anota llamadas por día, no por hora, así que no se puede saber a qué hora conviene llamar. Los estudios coinciden en dos ventanas: "
-        "10 a 12 h y 16 a 18 h, en el horario del prospecto. Agregar una columna de hora (o usar un discador que la registre) resuelve esto en pocas semanas."))
+        "La planilla diaria no tiene horario; la agenda recién empieza a darlo.",
+        "La planilla de llamadas anota totales por día, no por hora. La agenda semanal de octubre sí dice en qué franja se llamó (ver “Gestión de la base”), "
+        "pero son solo dos semanas. Los estudios coinciden en dos ventanas: 10 a 12 h y 16 a 18 h, en el horario del prospecto. "
+        "Anotar la hora de cada llamada durante un mes alcanza para saber cuál funciona mejor en Cuyo."))
 
     benchmark = [
         ("Llamadas por día y por comercial", f"{t['llamadas_por_dia']:.0f}", "40–80 (SDR full time); 80–100 para PyMEs", "Bajo si es jornada completa; razonable si es media jornada."),

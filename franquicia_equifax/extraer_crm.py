@@ -21,16 +21,16 @@ import openpyxl
 
 # Etapa final de cada prospecto. Se evalúan en orden: la primera que coincide gana.
 ETAPAS = [
-    ("Ya era cliente", r"ya es cl[ie]+nte|ya utiliza equifax|comunicad[ao] con mariano"),
+    ("Ya era cliente", r"ya es cl[ie]+nte|^es client[ea]|ya utiliza equifax|antes ten[ií]a nuestro servicio|comunicad[ao] con mariano"),
     ("Alta lograda", r"gener[oó] el contrato|contrato y es client"),
-    ("Número inválido", r"no corresponde a un abonado|caracter[ií]stica solicitada|me dio equivocado|no est[aá] disponible\" y luego"),
+    ("Número inválido", r"no (corresponde|pertenece) a un abonado|caracter[ií]stica solicitada|me dio equivocado|no est[aá] disponible\" y luego"),
     ("Cierre pendiente", r"esperando que (nos )?envi[eé] (los datos|lo de)|realizar el contrato|generar el contrato"),
     ("Demo o reunión", r"(?<!no quiere )\bdemos?\b|videollamada|\bmeet\b|la reuni[oó]n se realiz|realizar el contrato|lo de atm|personalmente a la oficina|presencialmente"),
     ("Contacto clave sin llamar", r"interesante para prospectar|especial inter[eé]s para prospectar"),
-    ("No interesado", r"no est[aá] interesad|no esta interesad|no le interesa|no quiere (incurrir|un gasto|gastar)|jubil|retirad|fallec|me cort[oó]|no est[aá] trabajando|no administra|dej[oó] de trabajar|se dedica (m[aá]s que nada )?a la (venta|construcci)"),
-    ("Interesado en seguimiento", r"interesad|pack de|info por (wpp|app|awpp|mail)|(envi|mand)[eé] info|hacer seguimiento|ro le mand"),
-    ("Pidió que lo llamen", r"me pidi[oó] que (lo|la) (vuelva a )?(llam|contact)|vuelva a llamar|ya me devolv|va a enviarme|dsp de las"),
-    ("No contesta", r"no contest|no atendi|no atiende|ocupado|buz[oó]n|apagado|no me contest"),
+    ("No interesado", r"no est[aá] interesad|no esta interesad|no le interesa|no quiere (incurrir|un gasto|gastar)|jubil|retirad|fallec|me cort[oó]|no est[aá] trabajando|no administra|no hace alquileres|no se justifica|lo dio de baja|dej[oó] de trabajar|se dedica (m[aá]s que nada )?a la (venta|construcci)"),
+    ("Interesado en seguimiento", r"interesad|pack de|info por (wpp|app|awpp|mail)|(envi|mand)[eé] info|hacer seguimiento|ro le mand|mje de ro|\\d+ reportes|mora control|propuesta"),
+    ("Pidió que lo llamen", r"me pidi[oó] que (lo|la) (vuelva a )?(llam|contact)|vuelva a llamar|ya me devolv|va a enviarme|dsp de las|llamar a partir|llamarlo"),
+    ("No contesta", r"no contest|no (me )?atendi|no respondi|no atiende|ocupado|buz[oó]n|apagado|no me contest"),
 ]
 COMPETIDORES = {
     "Codeme": r"codeme",
@@ -66,7 +66,7 @@ def norm(s: str) -> str:
 def limpiar(txt: str) -> str:
     """Borra mails y números de teléfono del comentario."""
     txt = re.sub(r"\S+@\S+", "[mail]", txt)
-    return re.sub(r"\+?\d[\d\s-]{6,}\d", "[tel]", txt)
+    return re.sub(r"\+?\d[\d\s-]{5,}\d", "[tel]", txt)
 
 
 def clasificar(texto: str) -> str:
@@ -89,6 +89,63 @@ def fecha(v, anio: int):
     return dt.date(anio, int(m.group(2)), int(m.group(1))).isoformat() if m else None
 
 
+# Columna "ESTADO" (si la completan, manda sobre lo que dicen los comentarios).
+ESTADO_PLANILLA = {"cerrado": "Alta lograda", "interesado para cierre": "Cierre pendiente", "interesado": "Interesado en seguimiento",
+                   "no interesado": "No interesado", "demo": "Demo o reunión", "reunión": "Demo o reunión"}
+MESES = {"enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6, "julio": 7, "agosto": 8,
+         "septiembre": 9, "setiembre": 9, "octubre": 10, "noviembre": 11, "diciembre": 12}
+RESUMEN_DIA = re.compile(r"(\d+)\D{0,20}?llamadas?|llamadas?:?\s*(\d+)", re.I)
+
+
+def leer_agenda(ws, anio: int) -> dict:
+    """Hoja "Agenda Semanal": un bloque por semana ("Semana del 5 Octubre"), filas por hora y columnas lunes a viernes.
+
+    Devuelve los totales diarios que se anotan como "28 llamadas, 20 atendieron, 5 interesados" y, por semana, en qué
+    horas se agendaron llamadas y qué otras actividades hubo. Las semanas de otro año (plantilla vacía) se ignoran,
+    y una semana idéntica a la anterior se marca como copia.
+    """
+    dias, semanas, actual = [], [], None
+    for row in ws.iter_rows():
+        for c in row:
+            t = norm(c.value)
+            m = re.match(r"semana del (\d{1,2})\s*(?:de\s*)?([a-záéíóú]+)\s*(\d{4})?", t.lower())
+            if m and MESES.get(m.group(2)):
+                a = int(m.group(3) or anio)
+                actual = {"inicio": dt.date(a, MESES[m.group(2)], int(m.group(1))).isoformat() if a == anio else None,
+                          "titulo": t, "horas_llamadas": [], "actividades": [], "notas": [], "fila": c.row}
+                semanas.append(actual)
+    for i, sem in enumerate(semanas):
+        if not sem["inicio"]:
+            continue
+        fin = semanas[i + 1]["fila"] if i + 1 < len(semanas) else ws.max_row + 1
+        lunes = dt.date.fromisoformat(sem["inicio"])
+        for r in range(sem["fila"] + 2, fin):
+            hora = ws.cell(r, 2).value
+            for d in range(5):
+                t = norm(ws.cell(r, 3 + d).value)
+                if not t:
+                    continue
+                nums = re.findall(r"\d+", t)
+                if re.search(r"llamadas?", t, re.I) and re.search(r"cont[eé]|atendi", t, re.I) and len(nums) >= 3:
+                    ll, at, it = map(float, nums[:3])
+                    dias.append({"comercial": "Martina", "fecha": (lunes + dt.timedelta(days=d)).isoformat(), "hoja": "Agenda semanal",
+                                 "llamadas": ll, "respondieron": at, "interesados": it, "no_interesados": at - it})
+                elif re.fullmatch(r"(llamadas?|lamadas?)\s*", t, re.I) and isinstance(hora, (int, float)):
+                    sem["horas_llamadas"].append(int(hora))
+                else:
+                    sem["actividades"].append(limpiar(t))
+            nota = norm(ws.cell(r, 8).value)
+            if nota:
+                sem["notas"].append(limpiar(nota))
+        sem["actividades"] = list(dict.fromkeys(sem["actividades"]))
+    validas = [s for s in semanas if s["inicio"] and (s["horas_llamadas"] or s["actividades"] or s["notas"])]
+    for prev, s in zip(validas, validas[1:]):
+        s["copia_de_la_anterior"] = s["actividades"] == prev["actividades"] and bool(s["actividades"])
+    for s in validas:
+        s.pop("fila", None)
+    return {"dias": dias, "semanas": validas}
+
+
 def main(xlsx: str, salida: str, anio: int) -> None:
     ws = openpyxl.load_workbook(xlsx, data_only=True).worksheets[0]
     cab = [norm(c).lower() for c in next(ws.iter_rows(max_row=1, values_only=True))]
@@ -96,6 +153,7 @@ def main(xlsx: str, salida: str, anio: int) -> None:
     c_id, c_nom, c_fecha, c_com = col("id"), col("nombre"), col("fecha"), col("comentario")
     c_prod, c_prob = col("producto"), col("probabilidad")
     c_ro = col("rocio")
+    c_estado = col("estado")
 
     prospectos, ultima_fecha = [], None
     for r in ws.iter_rows(min_row=2, values_only=True):
@@ -114,7 +172,8 @@ def main(xlsx: str, salida: str, anio: int) -> None:
             "fecha": f,
             "fecha_aprox": f or (ultima_fecha if com else None),
             "gestionado": bool(com),
-            "etapa": clasificar(com) if com else "Sin gestionar",
+            "etapa": (ESTADO_PLANILLA.get(norm(r[c_estado]).lower()) if c_estado is not None and r[c_estado] else None)
+                     or (clasificar(com) if com else "Sin gestionar"),
             "producto_planilla": norm(r[c_prod]) if c_prod is not None else "",
             "probabilidad": norm(r[c_prob]) if c_prob is not None else "",
             "competidores": etiquetas(com, COMPETIDORES),
@@ -128,7 +187,12 @@ def main(xlsx: str, salida: str, anio: int) -> None:
             "comentario": limpiar(com),
         })
     Path(salida).parent.mkdir(parents=True, exist_ok=True)
-    Path(salida).write_text(json.dumps({"fuente": Path(xlsx).name, "anio": anio, "prospectos": prospectos},
+    wb = ws.parent
+    hoja_agenda = next((h for h in wb.sheetnames if "agenda" in h.lower()), None)
+    agenda = leer_agenda(wb[hoja_agenda], anio) if hoja_agenda else {"dias": [], "semanas": []}
+    Path(salida).write_text(json.dumps({"fuente": Path(xlsx).name, "anio": anio, "prospectos": prospectos, "agenda": agenda,
+                                       "con_estado": sum(1 for r in ws.iter_rows(min_row=2, values_only=True)
+                                                         if c_estado is not None and r[c_estado])},
                                        ensure_ascii=False, indent=1))
     from collections import Counter
     print(f"{len(prospectos)} prospectos -> {salida}")

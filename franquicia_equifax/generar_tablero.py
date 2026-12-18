@@ -10,6 +10,7 @@ liquidación al Excel alcanza con volver a correr los dos scripts.
 from __future__ import annotations
 
 import json
+import re
 import statistics as st
 import sys
 from collections import defaultdict
@@ -87,9 +88,13 @@ def analizar(datos: dict, ipc: dict) -> dict:
 
     # Estructura fija del último mes y punto de equilibrio.
     ult = con_detalle[-1]
-    fijos_ult = sum(v for k, v in ult["rubros"].items() if k in RUBROS_FIJOS)
+    # Estructura fija: mediana de los últimos 3 meses, para que un gasto extraordinario (p. ej. regalos de fin de año)
+    # no mueva el punto de equilibrio.
     variable_ro = sum(g["monto"] for g in ult["gastos"] if g["concepto"].startswith("Variable"))
-    fijos_ult -= variable_ro
+    fijos_ult = st.median(
+        sum(v for k, v in m["rubros"].items() if k in RUBROS_FIJOS)
+        - sum(g["monto"] for g in m["gastos"] if g["concepto"].startswith("Variable") or re.search(r"evento|regalos", g["concepto"], re.I))
+        for m in con_detalle[-3:])
     # Costos que acompañan al ingreso: impuestos + bancos (últimos 6 meses).
     var6 = sum(m["rubros"].get("Impuestos", 0) + m["rubros"].get("Bancos e imp. al cheque", 0) for m in fin)
     tasa_var = var6 / sum(m["ingreso"] for m in fin)
@@ -125,7 +130,9 @@ def analizar(datos: dict, ipc: dict) -> dict:
     reint12 = rub12.get("Reintegros y viajes", 0)
     promo12 = rub12.get("Promoción y merchandising", 0)
     cc12 = rub12.get("Call center", 0)
-    imp_ult = ult["rubros"].get("Impuestos", 0)
+    # Mes reciente donde los impuestos pesaron más sobre lo cobrado (para el ejemplo del texto).
+    m_imp = max(con_detalle[-6:], key=lambda m: m["rubros"].get("Impuestos", 0) / m["ingreso"])
+    imp_ult, imp_mes, imp_ingreso = m_imp["rubros"].get("Impuestos", 0), m_imp["etiqueta"], m_imp["ingreso"]
 
     # Meses sin provisión de impuestos (solo "impuestos varios").
     sin_prov = [m for m in con_detalle if m["mes"] >= "2025-08" and m["rubros"].get("Impuestos", 0) < 100_000]
@@ -145,7 +152,7 @@ def analizar(datos: dict, ipc: dict) -> dict:
         "cont0": cont0, "cont1": cont1, "infl_cont": infl_cont,
         "acum": acum, "acum_real": acum_real, "reint": reint, "cc_mg": cc_mg,
         "bancos12": bancos12, "imp12": imp12, "tarjeta12": tarjeta12, "reint12": reint12,
-        "promo12": promo12, "cc12": cc12, "imp_ult": imp_ult,
+        "promo12": promo12, "cc12": cc12, "imp_ult": imp_ult, "imp_mes": imp_mes, "imp_ingreso": imp_ingreso,
         "sin_prov": [m["etiqueta"] for m in sin_prov],
         "pct_ingreso_min_max": (min(m["pct_gastos"] for m in con_detalle), max(m["pct_gastos"] for m in con_detalle)),
     }
@@ -177,7 +184,7 @@ def textos(a: dict) -> dict[str, str]:
          f"del ingreso según el mes. Eso es <i>apalancamiento operativo</i>: los costos casi no se mueven y el resultado sube o baja con la comisión."),
         ("Los impuestos se pagaron a los saltos, sin provisión.",
          f"Entre {a['sin_prov'][0]} y {a['sin_prov'][-1]} casi no se descontaron impuestos (solo “impuestos varios”). Desde may-26 aparecen VEP, IVA faltante y "
-         f"Ganancias juntos: en {a['ult']} los impuestos fueron <b>{M(a['imp_ult'])}</b>, el {pct(a['imp_ult'] / a['ult_ingreso'])} de lo cobrado ese mes. "
+         f"Ganancias juntos: en {a['imp_mes']} los impuestos fueron <b>{M(a['imp_ult'])}</b>, el {pct(a['imp_ult'] / a['imp_ingreso'])} de lo cobrado ese mes. "
          f"Se repartió plata que en parte era del fisco, y después hubo que devolverla con meses flojos.") if a["sin_prov"] else
         ("Impuestos", ""),
         ("Algunos costos crecieron más rápido que la inflación.",
@@ -272,10 +279,18 @@ def main(entrada: str, salida: str) -> None:
     }
     opciones = json.loads((AQUI / "config" / "tablero.json").read_text()) if (AQUI / "config" / "tablero.json").exists() else {}
     ruta_p = Path(entrada).parent / "prospeccion.json"
-    if ruta_p.exists():
-        pa = prospeccion.analizar(json.loads(ruta_p.read_text()), tuple(opciones.get("excluir_comerciales", [])))
-        payload["prospeccion"] = {**pa, **prospeccion.textos(pa)}
     ruta_c = Path(entrada).parent / "crm.json"
+    if ruta_p.exists():
+        datos_p = json.loads(ruta_p.read_text())
+        # Días que solo están en la agenda semanal de la planilla de gestión (desde oct-26).
+        if ruta_c.exists():
+            ya = {(d["comercial"], d["fecha"]) for d in datos_p["dias"]}
+            extra = [d for d in json.loads(ruta_c.read_text()).get("agenda", {}).get("dias", []) if (d["comercial"], d["fecha"]) not in ya]
+            datos_p["dias"] = sorted(datos_p["dias"] + extra, key=lambda d: (d["fecha"], d["comercial"]))
+            if extra:
+                datos_p["avisos"].append(f"Se suman {len(extra)} días de octubre que solo figuran en la Agenda Semanal de la planilla de gestión.")
+        pa = prospeccion.analizar(datos_p, tuple(opciones.get("excluir_comerciales", [])))
+        payload["prospeccion"] = {**pa, **prospeccion.textos(pa)}
     if ruta_c.exists() and payload["prospeccion"]:
         ca = crm.analizar(json.loads(ruta_c.read_text()))
         payload["prospeccion"]["crm"] = {**ca, **crm.textos(ca)}
