@@ -161,16 +161,22 @@ def parse_hoja(ws) -> dict:
 
     # Reintegros a socios (bloque "Transferencias socios final").
     reintegros = {s: 0.0 for s in SOCIOS}
-    for r in range(25, 60):
-        if str(get(r, 1) or "").strip().lower() == "gastos reintegrables":
-            for c in range(2, 8):
-                h = str(get(r - 1, c) or "").upper()
-                cod = ("JPM" if "JPM" in h else "GF" if h.strip() == "GF" else
-                       "MG" if ("MARIO" in h and "MARIANO" not in h) or h.strip().startswith("MG") else
-                       "MC" if "MARIANO" in h or h.strip().startswith("MC") else None)
-                if cod and num(get(r, c)):
-                    reintegros[cod] += num(get(r, c))
-            break
+    # En las hojas viejas (jun-25 a ago-25) el bloque está en las columnas I-J, arriba; después, en A-F, abajo.
+    ubic = next(((r, lc) for r in range(1, 60) for lc in (1, 9)
+                 if str(get(r, lc) or "").strip().lower() == "gastos reintegrables"), None)
+    if ubic:
+        r, lc = ubic
+        cols = range(lc + 1, lc + 7)
+        # La fila de nombres (JPM, GF, ...) está 1 a 3 filas arriba de "Gastos reintegrables".
+        fila_nombres = next((f for f in (r - 1, r - 2, r - 3)
+                             if any("JPM" in str(get(f, cc) or "").upper() for cc in cols)), r - 1)
+        for c in cols:
+            h = str(get(fila_nombres, c) or "").upper()
+            cod = ("JPM" if "JPM" in h else "GF" if h.strip() == "GF" else
+                   "MG" if ("MARIO" in h and "MARIANO" not in h) or h.strip().startswith("MG") else
+                   "MC" if "MARIANO" in h or h.strip().startswith("MC") else None)
+            if cod and num(get(r, c)):
+                reintegros[cod] += num(get(r, c))
 
     return {
         "ingreso": pagado or 0.0,
